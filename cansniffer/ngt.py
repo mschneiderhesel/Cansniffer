@@ -120,6 +120,7 @@ class NgtState:
         open_items = self.open or {}
         pours = {k: v for k, (v, ts) in list(self.pours.items()) if now - ts < POUR_TIMEOUT}
         heads = [{"head": h, "device": f"{0x80 + h:02X}", "items": [],
+                  "keys": [{"key": k, "name": n} for k, n in sorted(self.names.items()) if head_of(int(k, 16)) == h],
                   "products": [n for k, n in self.names.items() if head_of(int(k, 16)) == h]} for h in HEADS]
         shown = set(open_items) | set(pours) | {k for k, c in list(self.status.items()) if c != "00"}
         for key in sorted(shown):

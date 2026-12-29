@@ -36,14 +36,25 @@
   .grid button { padding:10px 0; font-size:15px; }
   .muted { color:var(--mut); }
   .flash { animation: fl .6s; } @keyframes fl { from{background:#2a3d2a} to{background:none} }
-  .heads { display:grid; grid-template-columns:repeat(auto-fill,minmax(250px,1fr)); gap:10px; }
-  .head { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:10px; min-height:104px; }
-  .head.ready { border-color:var(--acc); } .head.pour { border-color:var(--ok); }
-  .head h3 { margin:0; font-size:15px; display:flex; justify-content:space-between; }
-  .head .prod { font-size:12px; margin-bottom:6px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .hitem { display:grid; grid-template-columns:44px 1fr auto; gap:6px; align-items:baseline; padding:3px 0; }
-  .hitem .cnt { font-size:20px; font-weight:700; }
-  .bar { grid-column:1/-1; height:5px; background:#0b0d12; border-radius:3px; overflow:hidden; } .bar i { display:block; height:100%; background:var(--ok); }
+  /* Schankbalken: jeder Kopf ist ein Stück Edelstahl, ohne Lücke ergibt eine Reihe den Balken */
+  .heads { display:grid; grid-template-columns:repeat(auto-fill,minmax(170px,1fr)); row-gap:22px; }
+  .head { display:flex; flex-direction:column; min-width:0; color:#1b1e23; }
+  .panel { flex:1; padding:12px 10px 10px; border-right:1px solid #7d838b; box-shadow:inset 1px 0 #f4f6f8;
+    background:linear-gradient(#f3f5f7,#c9ced4 9%,#dde1e5 45%,#b9bfc6 88%,#868d95); }
+  .lcd { background:#10202c; color:#a9dcff; border:2px solid #5d646c; border-radius:5px; padding:5px 8px; height:76px; overflow:hidden; }
+  .lcd h3 { margin:0; font-size:15px; display:flex; justify-content:space-between; }
+  .lcd h3 small { font-weight:400; opacity:.7; }
+  .lcd div { font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .head.pour .lcd { background:#0d2b1b; color:#8ff0b5; }
+  .key { display:grid; grid-template-columns:10px minmax(0,1fr) auto; gap:6px; align-items:center; margin-top:6px; padding:0 7px; height:30px; border-radius:5px;
+    background:linear-gradient(#3b4048,#23272d); color:#b9bfc8; font-size:12px; border:1px solid #171a1e; }
+  .key span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .key::before { content:""; width:9px; height:9px; border-radius:50%; background:#5b616a; }
+  .key.lit { color:#fff; border-color:var(--acc); } .key.lit::before { background:var(--acc); box-shadow:0 0 7px var(--acc); }
+  .key.run { border-color:var(--ok); } .key.run::before { background:var(--ok); box-shadow:0 0 7px var(--ok); }
+  .key b { font-size:15px; }
+  .more { font-size:11px; color:#3d434b; height:16px; margin-top:4px; text-align:center; }
+  .tap { display:block; width:100%; height:128px; background:#15181e; border-bottom:9px solid #8b929a; }
   details summary { cursor:pointer; color:var(--acc); }
   textarea { width:100%; min-height:140px; background:#0b0d12; color:var(--fg); border:1px solid var(--line); border-radius:6px; font-family:ui-monospace,monospace; font-size:13px; padding:8px; }
 </style>
@@ -309,12 +320,26 @@ setInterval(refreshIds, 1000);
 const esc = s => String(s??'').replace(/[&<>"']/g, c=>'&#'+c.charCodeAt(0)+';');
 // Aus „0,25 Spezial“, „0,5 Spezial“, „Schaum Spezial“ wird „Spezial“
 const products = ns => [...new Set(ns.map(n=>n.replace(/^(ZU |Schaum |(1\/2 )?Schuss |\d+(,\d+)?(\/\d+|cl)? +)+/,'')))].join(', ');
+const KEYS_SHOWN = 6;
+// Farbe nur zur Zier, aus dem Namen geraten
+const drink = n => [[/cola|spezi/i,'#4a2412'],[/wein|w\.?herbst|r\.?w/i,'#9c2440'],[/orange|maracuja/i,'#f29a2e'],[/quell|medium|wasser|zitro|holunder/i,'#bfe3f5'],[/johannis/i,'#8e1f3c'],[/apfel|sekt/i,'#ecd27a']]
+  .find(([re])=>re.test((n||'').replace(/spezial|weizen/ig,'')))?.[1] || '#eda51f';
+function tapSvg(i){ const pct = i ? Math.min(1,(i.progress??0)/0x50) : 0, h=62*pct, y=114-h, c=i&&drink(i.name), foam=c==='#eda51f'?Math.min(9,h/3):0;
+  return `<svg class="tap" viewBox="0 0 170 128" preserveAspectRatio="xMidYMax meet" aria-hidden="true"><defs><linearGradient id="chrom"><stop offset="0" stop-color="#7b828a"/><stop offset=".35" stop-color="#f2f4f6"/><stop offset="1" stop-color="#6b727a"/></linearGradient></defs>`+
+    `<rect x="70" y="0" width="30" height="13" rx="2" fill="url(#chrom)"/><path d="M77 13h16l-3 22h-10z" fill="url(#chrom)"/>`+
+    (i?`<rect x="83" y="35" width="4" height="${Math.max(0,y-35)}" fill="${c}"/><rect x="62" y="${y}" width="46" height="${h}" fill="${c}"/><rect x="62" y="${y}" width="46" height="${foam}" fill="#fff6e0"/>`+
+      `<path d="M61 48V115H109V48" fill="none" stroke="#dfe6ec" stroke-width="2.5"/><text x="120" y="92" fill="#8ff0b5" font-size="17" font-weight="700">${i.progress==null?'':Math.round(pct*100)+'%'}</text>`:'')+'</svg>'; }
+function headHtml(h, known){ const run=h.items.find(i=>i.status==='zapft'), by=Object.fromEntries(h.items.map(i=>[i.key,i]));
+  const all=[...h.keys, ...h.items.filter(i=>!h.keys.some(k=>k.key===i.key))].sort((a,b)=>a.key<b.key?-1:1);
+  const spare=all.filter(k=>!by[k.key]).slice(0,Math.max(0,KEYS_SHOWN-h.items.length)), shown=all.filter(k=>by[k.key]||spare.includes(k));
+  const line=run?'zapft '+(run.name||'Taste '+run.key):h.items.length?[...new Set(h.items.map(i=>i.status||'offen'))].join(', '):known?'frei':'noch keine Daten';
+  return `<div class="head ${run?'pour':''}"><div class="panel"><div class="lcd"><h3><span>Kopf ${h.head}</span><small>${h.device}</small></h3><div title="${esc(h.products.join('\n'))}">${esc(products(h.products))||'nicht belegt'}</div><div>${esc(line)}</div></div>`+
+    shown.map(k=>{ const i=by[k.key], n=k.name||'Taste '+k.key; return `<div class="key ${i?i.status==='zapft'?'run':'lit':''}" title="${esc(n)}${i?' – '+esc(i.status):''}"><span>${esc(n)}</span>${i?`<b>${i.open??'?'}</b>`:''}</div>`; }).join('')+
+    `<div class="more">${all.length>shown.length?'+ '+(all.length-shown.length)+' weitere Tasten':''}</div></div>${tapSvg(run)}</div>`; }
 async function refreshHeads(){ if(!$('#koepfe').classList.contains('active')) return;
   let r; try{ r = await api('/heads'); }catch(e){ $('#headhint').textContent='Keine Daten: '+e.message; return; }
-  $('#headhint').textContent = !state.open ? 'Keine Quelle offen.' : r.stale ? 'Letzter bekannter Stand von '+new Date(r.list_ts*1000).toLocaleString('de')+'. Die Verbindung war danach unterbrochen; die nächste Buchung oder Zapfung aktualisiert ihn.' : r.list_seen ? 'Zahl = offene Portionen. Ein Getränk kann an mehreren Köpfen gleichzeitig anliegen.' : 'Noch keine Liste empfangen. Die Anlage sendet sie erst bei der nächsten Buchung oder Zapfung.';
-  $('#heads').innerHTML = r.heads.map(h=>{ const pour=h.items.some(i=>i.status==='zapft'), ready=h.items.length>0;
-    return `<div class="head ${pour?'pour':ready?'ready':''}"><h3><span>Kopf ${h.head}</span><span class="muted">${h.device}</span></h3><div class="prod muted" title="${esc(h.products.join('\n'))}">${esc(products(h.products))||'nicht belegt'}</div>`+
-      h.items.map(i=>`<div class="hitem"><span class="cnt">${i.open??'?'}</span><span>${esc(i.name||'Taste '+i.key)}</span><span class="muted">${esc(i.status)}</span>${i.progress==null?'':`<div class="bar"><i style="width:${Math.min(100,i.progress/0x50*100)}%"></i></div>`}</div>`).join('')+'</div>'; }).join('');
+  $('#headhint').textContent = !state.open ? 'Keine Quelle offen.' : r.stale ? 'Letzter bekannter Stand von '+new Date(r.list_ts*1000).toLocaleString('de')+'. Die Verbindung war danach unterbrochen; die nächste Buchung oder Zapfung aktualisiert ihn.' : r.list_seen ? 'Blau = Portion liegt an, grün = zapft, Zahl = offene Portionen. Ein Getränk kann an mehreren Köpfen gleichzeitig anliegen.' : 'Noch keine Liste empfangen. Die Anlage sendet sie erst bei der nächsten Buchung oder Zapfung.';
+  $('#heads').innerHTML = r.heads.map(h=>headHtml(h, r.list_seen)).join('');
   $('#presstab tbody').innerHTML = r.presses.map(p=>`<tr><td>${new Date(p.ts*1000).toLocaleTimeString('de',{hour12:false})}</td><td>Kopf ${p.head}</td><td>${esc(p.name||'Taste '+p.key)}</td></tr>`).join('') || '<tr><td class="muted">noch keine</td></tr>'; }
 setInterval(refreshHeads, 500);
 

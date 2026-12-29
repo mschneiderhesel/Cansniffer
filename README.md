@@ -11,7 +11,7 @@ derselben SQLite-Datei. Die Analyse korreliert beides automatisch.
 
 - **Live**: Quelle öffnen (CANable/slcan, socketcan, gs_usb, PEAK oder Simulator), Frames live
   sehen, ID-Übersicht mit Häufigkeit und minimalem Abstand, Filter, Aufnahme starten/stoppen
-- **Köpfe**: offene Portionen, Status und Zapf-Fortschritt je Zapfkopf mit Getränkenamen (NGT-Schankbus)
+- **Köpfe**: Schankbalken mit Tasten und Zapfhähnen, offene Portionen, Status und Zapf-Fortschritt je Zapfkopf mit Getränkenamen (NGT-Schankbus)
 - **Marker**: Tastenraster T1–T12 pro Kopf, Schlüssel rein/raus, Seite blättern, Boot, freie Marker
 - **Analyse**:
   - ID-Statistik mit Byte-Klassifikation (konstant / Zähler / variabel)

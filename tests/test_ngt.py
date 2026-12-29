@@ -120,3 +120,10 @@ def test_hold_drops_status_without_booking():
     feed(st, 1, *block(0x8D, BEER_READY, "000006EF"), (0xFA, "KA00000"), (0xFA, "KA16E10"))
     st.hold()  # Statusblock zu 16A ging in einer Lücke verloren
     assert set(items(st, 13, 2)) == {"16E"}
+
+
+def test_snapshot_lists_keys_per_head_in_order():
+    st = NgtState({"16B": "0,5 Spezial", "16A": "0,25 Spezial", "0D3": "0,2 Cola"})
+    heads = st.snapshot(1)["heads"]
+    assert heads[12]["keys"] == [{"key": "16A", "name": "0,25 Spezial"}, {"key": "16B", "name": "0,5 Spezial"}]
+    assert [k["key"] for k in heads[7]["keys"]] == ["0D3"] and heads[0]["keys"] == []
