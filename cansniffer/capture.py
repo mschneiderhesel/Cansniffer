@@ -8,7 +8,21 @@ import threading
 import time
 from dataclasses import dataclass
 
+from . import gsusb
 from .db import Store
+
+
+# USB-IDs von CANable-Adaptern mit slcan-Firmware
+CANABLE_IDS = {(0xAD50, 0x60C4), (0x16D0, 0x117E)}
+
+
+def serial_ports() -> list[dict]:
+    """Serielle Ports, wahrscheinlichste zuerst: CANable, dann andere USB-Geräte, dann der Rest."""
+    from serial.tools import list_ports
+    out = [{"device": p.device, "description": p.description or "", "usb": p.vid is not None,
+            "canable": (p.vid, p.pid) in CANABLE_IDS} for p in list_ports.comports()]
+    out.sort(key=lambda p: (not p["canable"], not p["usb"], p["device"]))
+    return out
 
 
 @dataclass
@@ -50,14 +64,19 @@ class Capture:
             self.source_desc = "Simulator"
             self._thread = threading.Thread(target=self._run_sim, daemon=True)
         else:
-            import can  # lazy, damit die App auch ohne python-can importierbar bleibt
-            kwargs = {"interface": interface, "channel": channel, "bitrate": bitrate}
-            if interface in ("slcan", "socketcan", "pcan", "gs_usb"):
-                kwargs["receive_own_messages"] = False
-            if listen_only and interface in ("slcan", "socketcan"):
-                kwargs["listen_only"] = True
-            self._bus = can.Bus(**kwargs)
-            self.source_desc = f"{interface}:{channel}@{bitrate}" + (" (listen-only)" if listen_only else "")
+            if interface == "gs_usb":
+                self._bus = gsusb.open_bus(channel, bitrate, listen_only)
+            else:
+                import can  # lazy, damit die App auch ohne python-can importierbar bleibt
+                kwargs = {"interface": interface, "channel": channel, "bitrate": bitrate}
+                if interface in ("slcan", "socketcan", "pcan"):
+                    kwargs["receive_own_messages"] = False
+                if listen_only and interface == "slcan":
+                    kwargs["listen_only"] = True
+                self._bus = can.Bus(**kwargs)
+            # Nur behaupten, was hier wirklich gesetzt wird (socketcan: per "ip link" einstellen)
+            passive = listen_only and interface in ("slcan", "gs_usb")
+            self.source_desc = f"{interface}:{channel}@{bitrate}" + (" (listen-only)" if passive else "")
             self._thread = threading.Thread(target=self._run_bus, daemon=True)
         self.error = None
         self._thread.start()
@@ -119,10 +138,15 @@ class Capture:
                 pass
 
     def _run_bus(self) -> None:
+        bus_errors = 0
         try:
             while not self._stop.is_set():
                 msg = self._bus.recv(timeout=0.2)
                 if msg is None:
+                    continue
+                if msg.is_error_frame:  # Statusmeldung des Adapters, kein Frame vom Bus
+                    bus_errors += 1
+                    self.error = f"{bus_errors} Busfehler – Bitrate und Verkabelung prüfen"
                     continue
                 self._dispatch(Frame(msg.timestamp or time.time(), msg.arbitration_id,
                                      msg.is_extended_id, bytes(msg.data)))

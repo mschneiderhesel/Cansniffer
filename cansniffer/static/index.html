@@ -68,12 +68,15 @@
         <option value="pcan">pcan (PEAK)</option>
         <option value="sim">Simulator</option>
       </select>
-      <input id="channel" value="/dev/tty.usbmodem14101" style="width:230px" placeholder="Kanal">
+      <select id="port" style="max-width:320px" title="gefundene serielle Ports"></select>
+      <button class="b sec" id="portscan" onclick="loadPorts()" title="Ports neu suchen">↻</button>
+      <input id="channel" style="width:230px" placeholder="Kanal">
       <select id="bitrate"><option>125000</option><option selected>250000</option><option>500000</option><option>1000000</option></select>
       <label><input type="checkbox" id="listen" checked> Listen-only</label>
       <button class="b" onclick="openSource()">Öffnen</button>
       <button class="b sec" onclick="closeSource()">Schließen</button>
     </div>
+    <div id="porthint" class="muted" style="display:none;margin-bottom:10px">Kein USB-Port gefunden. Adapter und Kabel prüfen (manche USB-Kabel laden nur), dann ↻ drücken. Ein CANable mit candleLight-Firmware hat keinen Port – dann oben <b>gs_usb</b> wählen.</div>
     <div class="row">
       <input id="recname" placeholder="Aufnahme-Name, z. B. Abend1" style="width:200px">
       <button class="b warn" onclick="recStart()">● Aufnahme starten</button>
@@ -226,7 +229,23 @@ async function refreshStatus(){
 setInterval(refreshStatus, 1000); refreshStatus();
 
 // --- Quelle
-$('#iface').onchange = () => { const v=$('#iface').value; $('#channel').value = v==='socketcan'?'can0': v==='sim'?'sim': v==='pcan'?'PCAN_USBBUS1':'/dev/tty.usbmodem14101'; };
+const DEFCH = {slcan:'', socketcan:'can0', gs_usb:'0', pcan:'PCAN_USBBUS1', sim:'sim'};
+$('#iface').onchange = ev => { const v=$('#iface').value; $('#channel').value = DEFCH[v];
+  const serial = v==='slcan'; $('#port').style.display = $('#portscan').style.display = serial?'':'none'; $('#porthint').style.display='none';
+  if(serial) loadPorts(ev===true); };
+$('#port').onchange = () => { if($('#port').value) $('#channel').value = $('#port').value; };
+// Ports suchen. Vorausgewählt wird nur, was eindeutig ist: ein CANable oder der einzige USB-Port.
+async function loadPorts(first){ let ps, gs; try{ const r = await api('/ports'); ps = r.serial; gs = r.gs_usb; }catch(e){ alert('Port-Suche fehlgeschlagen: '+e.message); return; }
+  if($('#iface').value!=='slcan') return;
+  // candleLight-Adapter haben keinen Port: dann gleich auf gs_usb umschalten
+  if(gs && !ps.some(p=>first===true ? p.canable : p.usb)){ $('#iface').value='gs_usb'; $('#iface').onchange(); return; }
+  const sel=$('#port'), ch=$('#channel'), usb=ps.filter(p=>p.usb), can=ps.filter(p=>p.canable);
+  sel.replaceChildren(new Option(ps.length?'Port wählen…':'kein Port gefunden',''), ...ps.map(p=>new Option(p.device+(p.description&&p.description!=='n/a'?' – '+p.description:''), p.device)));
+  const best = can.length===1?can[0]: usb.length===1?usb[0]: null;
+  if(!ch.value && best) ch.value = best.device;
+  sel.value = ps.some(p=>p.device===ch.value) ? ch.value : '';
+  $('#porthint').style.display = usb.length?'none':''; }
+$('#iface').onchange(true);
 async function openSource(){ try{ await post('/source/open',{interface:$('#iface').value, channel:$('#channel').value, bitrate:+$('#bitrate').value, listen_only:$('#listen').checked}); refreshStatus(); }catch(e){ alert(e.message); } }
 async function closeSource(){ await post('/source/close'); refreshStatus(); }
 async function recStart(){ const n=$('#recname').value||('Aufnahme '+new Date().toLocaleString('de')); try{ await post('/record/start',{name:n}); refreshStatus(); loadMarkers(); }catch(e){ alert(e.message);} }

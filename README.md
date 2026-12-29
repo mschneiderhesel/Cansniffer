@@ -43,13 +43,15 @@ Dann <http://localhost:8000> öffnen – auch vom Handy im selben WLAN über die
 
 | Interface   | Kanal (Beispiel)            | Wann                                         |
 |-------------|-----------------------------|----------------------------------------------|
-| `slcan`     | `/dev/tty.usbmodem14101`    | CANable mit slcan-Firmware am Mac/Windows    |
+| `slcan`     | `/dev/cu.usbmodem…` (automatisch gesucht) | CANable mit slcan-Firmware am Mac/Windows    |
 | `socketcan` | `can0`                      | Linux/Raspberry Pi (candleLight oder CAN-HAT)|
-| `gs_usb`    | `0`                         | CANable mit candleLight-Firmware, libusb     |
+| `gs_usb`    | `0`                         | CANable mit candleLight-Firmware             |
 | `pcan`      | `PCAN_USBBUS1`              | PEAK PCAN-USB                                |
 | `sim`       | –                           | Simulator zum Testen der Oberfläche          |
 
-Am Mac den Port mit `ls /dev/tty.usbmodem*` ermitteln. Auf dem Pi vorher:
+Bei `slcan` sucht die Oberfläche die seriellen Ports selbst (↻ = neu suchen). Von Hand geht es am
+Mac mit `ls /dev/cu.usbmodem*`. Taucht kein Port auf, hat der CANable vermutlich
+candleLight-Firmware – dann `gs_usb` mit Kanal `0` verwenden (wird automatisch erkannt). Auf dem Pi vorher:
 
 ```bash
 sudo ip link set can0 up type can bitrate 250000 listen-only on

@@ -12,8 +12,8 @@ from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import analysis
-from .capture import Capture
+from . import analysis, gsusb
+from .capture import Capture, serial_ports
 from .db import Store
 
 DB_PATH = os.environ.get("CANSNIFFER_DB", "cansniffer.db")
@@ -56,13 +56,20 @@ def index():
 
 class OpenReq(BaseModel):
     interface: str = "slcan"      # slcan | socketcan | gs_usb | pcan | sim
-    channel: str = "/dev/tty.usbmodem14101"
+    channel: str = ""
     bitrate: int = 250000
     listen_only: bool = True
 
 
+@app.get("/api/ports")
+def ports():
+    return {"serial": serial_ports(), "gs_usb": gsusb.count_devices()}
+
+
 @app.post("/api/source/open")
 def source_open(req: OpenReq):
+    if req.interface == "slcan" and not req.channel.strip():
+        raise HTTPException(400, "Kein Port angegeben – Adapter einstecken und ↻ drücken")
     try:
         capture.open(req.interface, req.channel, req.bitrate, req.listen_only)
     except Exception as e:
