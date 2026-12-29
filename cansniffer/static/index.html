@@ -71,11 +71,13 @@
       <select id="port" style="max-width:320px" title="gefundene serielle Ports"></select>
       <button class="b sec" id="portscan" onclick="loadPorts()" title="Ports neu suchen">↻</button>
       <input id="channel" style="width:230px" placeholder="Kanal">
-      <select id="bitrate"><option>125000</option><option selected>250000</option><option>500000</option><option>1000000</option></select>
+      <select id="bitrate"><option>10000</option><option>20000</option><option>50000</option><option>100000</option><option>125000</option><option selected>250000</option><option>500000</option><option>1000000</option></select>
       <label><input type="checkbox" id="listen" checked> Listen-only</label>
       <button class="b" onclick="openSource()">Öffnen</button>
+      <button class="b sec" id="scanbtn" onclick="scanSource()" title="Prüft den Stick und testet alle gängigen Bitraten, immer listen-only, sendet nichts">Stick prüfen + Bitrate suchen</button>
       <button class="b sec" onclick="closeSource()">Schließen</button>
     </div>
+    <div id="scanbox" style="display:none;margin-bottom:10px"><b id="scanmsg"></b><div id="scanchecks"></div><div id="scanrates" class="muted"></div></div>
     <div id="porthint" class="muted" style="display:none;margin-bottom:10px">Kein USB-Port gefunden. Adapter und Kabel prüfen (manche USB-Kabel laden nur), dann ↻ drücken. Ein CANable mit candleLight-Firmware hat keinen Port – dann oben <b>gs_usb</b> wählen.</div>
     <div class="row">
       <input id="recname" placeholder="Aufnahme-Name, z. B. Abend1" style="width:200px">
@@ -230,6 +232,7 @@ async function refreshStatus(){
   $('#st-ids').textContent = state.ids + ' IDs';
   $('#st-err').style.display = state.error?'':'none'; $('#st-err').textContent = state.error||'';
   $('#simboot').style.display = state.sim?'':'none';
+  showScan(state.scan);
 }
 setInterval(refreshStatus, 1000); refreshStatus();
 
@@ -252,6 +255,14 @@ async function loadPorts(first){ let ps, gs; try{ const r = await api('/ports');
   $('#porthint').style.display = usb.length?'none':''; }
 $('#iface').onchange(true);
 async function openSource(){ try{ await post('/source/open',{interface:$('#iface').value, channel:$('#channel').value, bitrate:+$('#bitrate').value, listen_only:$('#listen').checked}); refreshStatus(); }catch(e){ alert(e.message); } }
+async function scanSource(){ try{ await post('/source/scan',{interface:$('#iface').value, channel:$('#channel').value}); scanning=true; refreshStatus(); }catch(e){ alert(e.message); } }
+let scanning = false;
+function showScan(s){ $('#scanbtn').disabled = !!(s&&s.running); $('#scanbox').style.display = s?'':'none'; if(!s) return;
+  $('#scanmsg').textContent = s.message;
+  $('#scanchecks').replaceChildren(...s.checks.map(c=>{ const d=document.createElement('div'); d.textContent=(c.ok===true?'✓ ':c.ok===false?'✗ ':'? ')+c.name+': '+c.text; d.style.color=c.ok===true?'var(--ok)':c.ok===false?'var(--bad)':'var(--mut)'; return d; }));
+  $('#scanrates').textContent = s.results.map(r=>r.bitrate/1000+'k: '+(r.unsupported?'geht mit dem Stick nicht':r.frames+' Frames'+(r.errors?', '+r.errors+' Fehler':''))).join(' | ');
+  $('#scanmsg').style.color = s.found?'var(--ok)':s.running?'var(--acc)':'var(--warn)';
+  if(scanning && !s.running){ scanning=false; if(s.found) $('#bitrate').value = s.found; } }
 async function closeSource(){ await post('/source/close'); refreshStatus(); }
 async function recStart(){ const n=$('#recname').value||('Aufnahme '+new Date().toLocaleString('de')); try{ await post('/record/start',{name:n}); refreshStatus(); loadMarkers(); }catch(e){ alert(e.message);} }
 async function recStop(){ await post('/record/stop'); refreshStatus(); }

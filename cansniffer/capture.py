@@ -12,13 +12,16 @@ from . import gsusb
 from .db import Store
 
 
-# USB-IDs von CANable-Adaptern mit slcan-Firmware
-CANABLE_IDS = {(0xAD50, 0x60C4), (0x16D0, 0x117E)}
+# Reihenfolge der Bitraten-Suche: die üblichen zuerst
+SCAN_BITRATES = (250000, 125000, 500000, 1000000, 100000, 50000, 20000, 10000)
+SCAN_SECONDS = 4.0
 
 
 def serial_ports() -> list[dict]:
     """Serielle Ports, wahrscheinlichste zuerst: CANable, dann andere USB-Geräte, dann der Rest."""
     from serial.tools import list_ports
+
+    from .slcan import CANABLE_IDS
     out = [{"device": p.device, "description": p.description or "", "usb": p.vid is not None,
             "canable": (p.vid, p.pid) in CANABLE_IDS} for p in list_ports.comports()]
     out.sort(key=lambda p: (not p["canable"], not p["usb"], p["device"]))
@@ -54,43 +57,176 @@ class Capture:
         self.sim: Simulator | None = None
         self.frame_count = 0
         self.error: str | None = None
+        self.scan: dict | None = None
 
     # --- Quelle --------------------------------------------------------
     def open(self, interface: str, channel: str, bitrate: int, listen_only: bool = True) -> None:
         self.close()
         self._stop.clear()
+        error = None
+        self.scan = None
         if interface == "sim":
             self.sim = Simulator()
             self.source_desc = "Simulator"
             self._thread = threading.Thread(target=self._run_sim, daemon=True)
         else:
-            if interface == "gs_usb":
-                self._bus = gsusb.open_bus(channel, bitrate, listen_only)
+            if interface in ("gs_usb", "slcan"):
+                self._bus = self._open_passive_capable(interface, channel, bitrate, listen_only)
+                if interface == "slcan" and not self._bus.firmware:
+                    error = "Adapter antwortet nicht auf die Versionsabfrage – richtiger Port?"
             else:
                 import can  # lazy, damit die App auch ohne python-can importierbar bleibt
                 kwargs = {"interface": interface, "channel": channel, "bitrate": bitrate}
-                if interface in ("slcan", "socketcan", "pcan"):
+                if interface in ("socketcan", "pcan"):
                     kwargs["receive_own_messages"] = False
-                if listen_only and interface == "slcan":
-                    kwargs["listen_only"] = True
                 self._bus = can.Bus(**kwargs)
             # Nur behaupten, was hier wirklich gesetzt wird (socketcan: per "ip link" einstellen)
             passive = listen_only and interface in ("slcan", "gs_usb")
             self.source_desc = f"{interface}:{channel}@{bitrate}" + (" (listen-only)" if passive else "")
             self._thread = threading.Thread(target=self._run_bus, daemon=True)
-        self.error = None
+        self.error = error
         self._thread.start()
 
-    def close(self) -> None:
-        self._stop.set()
-        if self._thread and self._thread.is_alive():
-            self._thread.join(timeout=2)
+    @staticmethod
+    def _open_passive_capable(interface: str, channel: str, bitrate: int, listen_only: bool):
+        if interface == "gs_usb":
+            return gsusb.open_bus(channel, bitrate, listen_only)
+        from .slcan import SlcanBus
+        return SlcanBus(channel, bitrate, listen_only)
+
+    def start_scan(self, interface: str, channel: str) -> None:
+        """Stick prüfen, dann alle gängigen Bitraten durchprobieren, immer Listen-only.
+
+        Es wird nichts auf den Bus gesendet. Bei Erfolg bleibt die Quelle offen."""
+        if interface not in ("slcan", "gs_usb"):
+            # Mit falscher Bitrate aktiv teilnehmen würde den Bus stören
+            raise ValueError("Bitrate suchen geht nur mit slcan und gs_usb, weil nur dort Listen-only sicher gesetzt wird")
+        if self.recording:
+            raise ValueError("Erst die Aufnahme stoppen")
+        self.close()
+        self._stop.clear()
+        self.error = None
+        self.source_desc = f"{interface}:{channel} – Bitrate wird gesucht"
+        self.scan = {"running": True, "bitrate": None, "found": None, "results": [], "checks": [],
+                     "message": "Stick wird geprüft"}
+        self._thread = threading.Thread(target=self._run_scan, args=(interface, channel), daemon=True)
+        self._thread.start()
+
+    def _run_scan(self, interface: str, channel: str) -> None:
+        scan = self.scan
+        try:
+            if not self._check_adapter(interface, channel):
+                scan["message"] = "Stick nicht gefunden: anderes USB-Kabel (Datenkabel) oder andere Buchse probieren, dann ↻"
+                return
+            for i, rate in enumerate(SCAN_BITRATES):
+                if self._stop.is_set():
+                    break
+                scan["bitrate"] = rate
+                scan["message"] = f"Teste {rate // 1000}k ({i + 1}/{len(SCAN_BITRATES)}) – jetzt Tasten drücken"
+                try:
+                    frames, errors = self._listen(interface, channel, rate)
+                except ValueError:  # diese Rate kann der Adapter nicht einstellen
+                    scan["results"].append({"bitrate": rate, "frames": 0, "errors": 0, "unsupported": True})
+                    continue
+                if not scan["results"]:
+                    self._check_reply(interface)
+                scan["results"].append({"bitrate": rate, "frames": len(frames), "errors": errors})
+                if frames:  # gültige Prüfsumme auf dem Bus: die Bitrate stimmt
+                    scan["found"] = rate
+                    scan["message"] = f"Gefunden: {rate // 1000}k – Quelle ist offen (listen-only)"
+                    self._check("Anschluss am Bus", True, "lesbare Frames kommen an, CH und CL stimmen")
+                    self.source_desc = f"{interface}:{channel}@{rate} (listen-only)"
+                    for f in frames:
+                        self._dispatch(f)
+                    break
+            else:
+                self._judge_wiring(interface)
+            if self._stop.is_set() and not scan["found"]:
+                scan["message"] = "Suche abgebrochen"
+        except Exception as e:
+            scan["message"] = "Suche fehlgeschlagen"
+            self.error = f"{type(e).__name__}: {e}"
+        finally:
+            if not scan["found"]:
+                self._shutdown_bus()
+                self.source_desc = "none"
+            scan["running"] = False
+        if scan["found"]:
+            self._run_bus()
+
+    def _check(self, name: str, ok: bool | None, text: str) -> None:
+        """Ergebnis für die Prüfliste; ok=None heißt: lässt sich nicht feststellen."""
+        self.scan["checks"].append({"name": name, "ok": ok, "text": text})
+
+    def _check_adapter(self, interface: str, channel: str) -> bool:
+        if interface == "gs_usb":
+            found = gsusb.count_devices() > 0
+        else:
+            from .slcan import canonical_port
+            found = canonical_port(channel) in [p["device"] for p in serial_ports()]
+        self._check("Stick am USB", found, "gefunden" if found else "nicht gefunden")
+        return found
+
+    def _check_reply(self, interface: str) -> None:
+        if interface == "gs_usb":
+            self._check("Stick antwortet", True, "CAN-Teil gestartet, listen-only")
+        elif self._bus.firmware:
+            self._check("Stick antwortet", True, f"Firmware: {self._bus.firmware[:80]}")
+        else:
+            self._check("Stick antwortet", False, "keine Antwort – aus- und einstecken, richtigen Port wählen")
+
+    def _judge_wiring(self, interface: str) -> None:
+        """Nichts Lesbares gefunden: so weit eingrenzen, wie es der Adapter hergibt."""
+        noisy = [f"{r['bitrate'] // 1000}k" for r in self.scan["results"] if r["errors"]]
+        if any(c["ok"] is False for c in self.scan["checks"]):
+            self._check("Anschluss am Bus", None, "nicht prüfbar, solange der Stick nicht antwortet")
+            hint = "Der Stick antwortet nicht: aus- und einstecken, dann erneut prüfen."
+        elif noisy:
+            self._check("Anschluss am Bus", False, f"Signal da, aber nicht lesbar (Busfehler bei {', '.join(noisy)})")
+            hint = "Es ist ein Signal da: Anlage aus, CH und CL tauschen, erneut prüfen."
+        elif interface == "gs_usb":
+            self._check("Anschluss am Bus", False, "kein Signal und keine Busfehler")
+            hint = "Kein Signal: Adern CH, CL und GND prüfen. Beim Suchen Tasten drücken."
+        else:
+            self._check("Anschluss am Bus", None, "kein Frame; slcan-Firmware meldet keine Busfehler")
+            hint = "Kein Signal erkannt: Adern prüfen, Anlage aus, CH und CL tauschen, erneut prüfen und Tasten drücken."
+        self.scan["message"] = "Keine Bitrate gefunden. " + hint
+
+    def _listen(self, interface: str, channel: str, rate: int) -> tuple[list[Frame], int]:
+        """Eine Bitrate abhören, bis drei gültige Frames da sind oder die Zeit um ist."""
+        if interface == "slcan" and self._bus is not None:
+            self._bus.retune(rate)
+        else:
+            self._shutdown_bus()
+            self._bus = self._open_passive_capable(interface, channel, rate, True)
+        frames, errors, end = [], 0, time.time() + SCAN_SECONDS
+        while len(frames) < 3 and time.time() < end and not self._stop.is_set():
+            msg = self._bus.recv(timeout=0.2)
+            if msg is None:
+                continue
+            if msg.is_error_frame:
+                errors += 1
+            else:
+                frames.append(self._to_frame(msg))
+        return frames, errors
+
+    @staticmethod
+    def _to_frame(msg) -> Frame:
+        return Frame(msg.timestamp or time.time(), msg.arbitration_id, msg.is_extended_id, bytes(msg.data))
+
+    def _shutdown_bus(self) -> None:
         if self._bus is not None:
             try:
                 self._bus.shutdown()
             except Exception:
                 pass
         self._bus = None
+
+    def close(self) -> None:
+        self._stop.set()
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=5)
+        self._shutdown_bus()
         self.sim = None
         self.source_desc = "none"
 
@@ -152,8 +288,7 @@ class Capture:
                     bus_errors += 1
                     self.error = f"{bus_errors} Busfehler – Bitrate und Verkabelung prüfen"
                     continue
-                self._dispatch(Frame(msg.timestamp or time.time(), msg.arbitration_id,
-                                     msg.is_extended_id, bytes(msg.data)))
+                self._dispatch(self._to_frame(msg))
         except Exception as e:  # pragma: no cover
             self.error = f"{type(e).__name__}: {e}"
         finally:

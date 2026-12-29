@@ -61,7 +61,7 @@ sudo ip link set can0 up type can bitrate 250000 listen-only on
 
 ## Vorgehen beim Reverse Engineering
 
-1. Quelle öffnen, Bitrate durchprobieren (125k / 250k / 500k), bis Frames ohne Fehler kommen
+1. *Stick prüfen + Bitrate suchen* drücken und dabei Tasten am Gerät betätigen (nur `slcan`/`gs_usb`, immer Listen-only)
 2. Aufnahme starten, ein paar Minuten Grundrauschen aufzeichnen
 3. Im Tab *Marker*: am Gerät eine Taste drücken, sofort den passenden Button drücken.
    Jede Taste, jeden Kopf, Schlüssel, Blättern – einzeln, mit Pausen dazwischen

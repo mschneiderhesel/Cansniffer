@@ -71,3 +71,16 @@ def test_refuses_without_listen_only_support(run):
     with pytest.raises(can.CanInitializationError):
         run(dev, True)
     assert not dev.starts
+
+
+def test_scan_reports_bus_errors(tmp_path, monkeypatch):
+    dev = FakeUsb()
+    dev.rx = [(0x20000004, bytes(8))]
+    monkeypatch.setattr(backend, "_find_gs_usb_devices", lambda **_: [dev])
+    monkeypatch.setattr("cansniffer.capture.SCAN_SECONDS", 0.05)
+    cap = Capture(Store(tmp_path / "t.db"))
+    cap.start_scan("gs_usb", "0")
+    cap._thread.join(10)
+    assert cap.error is None
+    assert len(cap.scan["results"]) == 8 and "ein Signal da" in cap.scan["message"]
+    assert all(f == LISTEN_ONLY for f in dev.starts)

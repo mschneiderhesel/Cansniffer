@@ -80,6 +80,23 @@ def source_open(req: OpenReq):
     return status()
 
 
+class ScanReq(BaseModel):
+    interface: str = "slcan"
+    channel: str = ""
+
+
+@app.post("/api/source/scan")
+def source_scan(req: ScanReq):
+    """Bitrate suchen (nur Listen-only). Fortschritt steht in /api/status unter `scan`."""
+    if req.interface == "slcan" and not req.channel.strip():
+        raise HTTPException(400, "Kein Port angegeben – Adapter einstecken und ↻ drücken")
+    try:
+        capture.start_scan(req.interface, req.channel)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return status()
+
+
 @app.post("/api/source/close")
 def source_close():
     capture.stop_recording()
@@ -98,6 +115,7 @@ def status():
         "ids": len(capture.stats),
         "error": capture.error,
         "sim": capture.sim is not None,
+        "scan": capture.scan,
     }
 
 
@@ -110,6 +128,8 @@ class RecReq(BaseModel):
 def record_start(req: RecReq):
     if not capture.is_open():
         raise HTTPException(400, "Keine Quelle geöffnet")
+    if capture.scan and capture.scan["running"]:
+        raise HTTPException(400, "Bitrate wird noch gesucht")
     sid = capture.start_recording(req.name, req.note)
     return {"session_id": sid}
 
