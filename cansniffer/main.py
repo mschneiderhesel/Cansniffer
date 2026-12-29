@@ -5,10 +5,12 @@ import asyncio
 import json
 import os
 import queue
+from functools import partial
+from itertools import islice
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -188,15 +190,16 @@ def sim_boot():
 
 @app.get("/api/analysis/{session_id}/ids")
 def analysis_ids(session_id: int):
-    return analysis.id_stats(store.frames(session_id))
+    return analysis.id_stats(store.iter_frames(session_id))
 
 
 @app.get("/api/analysis/{session_id}/windows")
 def analysis_windows(session_id: int, before: float = 0.5, after: float = 0.5):
-    frames = store.frames(session_id)
-    if not frames:
+    rates = store.id_rates(session_id)
+    if not rates:
         return []
-    return analysis.window_analysis(frames, store.markers(session_id), before, after)
+    return analysis.window_analysis(partial(store.frames, session_id), rates,
+                                    store.markers(session_id), before, after)
 
 
 @app.get("/api/analysis/{session_id}/compare")
@@ -205,26 +208,26 @@ def analysis_compare(session_id: int, a: int, b: int, can_id: int,
     ms = {m["id"]: m for m in store.markers(session_id)}
     if a not in ms or b not in ms:
         raise HTTPException(404, "Marker nicht gefunden")
-    return analysis.compare_markers(store.frames(session_id), ms[a], ms[b], can_id, before, after)
+    return analysis.compare_markers(partial(store.frames, session_id), ms[a], ms[b], can_id, before, after)
 
 
 @app.get("/api/analysis/{session_id}/checksum")
 def analysis_checksum(session_id: int, can_id: int):
-    frames = store.frames(session_id, can_id=can_id)
+    frames = store.iter_frames(session_id, can_id=can_id, limit=10_000)  # Stichprobe genügt
     return analysis.checksum_test([f["data"] for f in frames])
 
 
 @app.get("/api/analysis/{session_id}/validate")
 def analysis_validate(session_id: int, before: float = 0.5, after: float = 0.5):
     """Marker gegen Dekoder prüfen: sagt der Dekoder dasselbe wie der Marker?"""
-    frames = store.frames(session_id)
-    return analysis.validate_markers(frames, store.markers(session_id), store.decoders(), before, after)
+    return analysis.validate_markers(partial(store.frames, session_id), store.markers(session_id),
+                                     store.decoders(), before, after)
 
 
 @app.get("/api/analysis/diff")
 def analysis_diff(a: int, b: int, can_id: int | None = None, limit: int = 500):
-    fa, fb = store.frames(a), store.frames(b)
-    return analysis.sequence_diff(fa, fb, can_id)[:limit]
+    fa, fb = store.iter_frames(a, can_id=can_id), store.iter_frames(b, can_id=can_id)
+    return analysis.sequence_diff(fa, fb, limit=limit)
 
 
 @app.get("/api/analysis/{session_id}/frames")
@@ -235,12 +238,15 @@ def analysis_frames(session_id: int, can_id: int | None = None, t0: float | None
              "ascii": analysis.ascii_view(f["data"])} for f in fr]
 
 
-@app.get("/api/export/{session_id}.csv", response_class=PlainTextResponse)
+@app.get("/api/export/{session_id}.csv")
 def export_csv(session_id: int):
-    lines = ["ts,id,dlc,data"]
-    for f in store.frames(session_id, limit=10_000_000):
-        lines.append(f"{f['ts']:.6f},{f['id']:03X},{f['dlc']},{f['data'].hex()}")
-    return "\n".join(lines)
+    def chunks():  # gebündelt senden, Zeile für Zeile wäre sehr langsam
+        yield "ts,id,dlc,data\n"
+        rows = (f"{f['ts']:.6f},{f['id']:03X},{f['dlc']},{f['data'].hex()}\n"
+                for f in store.iter_frames(session_id))
+        while block := "".join(islice(rows, 5000)):
+            yield block
+    return StreamingResponse(chunks(), media_type="text/csv; charset=utf-8")
 
 
 # --- Dekoder --------------------------------------------------------------
@@ -303,7 +309,7 @@ async def ws_live(ws: WebSocket):
         while True:
             batch = []
             try:
-                while len(batch) < 200:
+                while len(batch) < 5000:
                     batch.append(q.get_nowait())
             except queue.Empty:
                 pass

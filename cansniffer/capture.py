@@ -109,7 +109,7 @@ class Capture:
 
     # --- Verteilung ----------------------------------------------------
     def subscribe(self) -> queue.Queue:
-        q: queue.Queue = queue.Queue(maxsize=2000)
+        q: queue.Queue = queue.Queue(maxsize=20000)
         self.subscribers.append(q)
         return q
 
@@ -134,8 +134,12 @@ class Capture:
         for q in list(self.subscribers):
             try:
                 q.put_nowait(f)
-            except queue.Full:
-                pass
+            except queue.Full:  # Browser zu langsam: ältesten Frame opfern, Anzeige bleibt aktuell
+                try:
+                    q.get_nowait()
+                    q.put_nowait(f)
+                except (queue.Empty, queue.Full):
+                    pass
 
     def _run_bus(self) -> None:
         bus_errors = 0

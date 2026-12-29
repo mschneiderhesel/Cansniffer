@@ -1,68 +1,92 @@
 """Auswertungen: ID-Statistik, Byte-Klassifikation, Marker-Fenster, Diff, Prüfsummen, Dekoder."""
 from __future__ import annotations
 
-from collections import Counter, defaultdict
-from itertools import groupby
+from collections import Counter
+from collections.abc import Callable, Iterable
+from itertools import zip_longest
+
+# Liefert die Frames eines Zeitfensters: window(t0, t1), optional mit can_id= und limit=
+Window = Callable[..., list[dict]]
 
 
 # --- ID-Statistik -------------------------------------------------------
 
-def id_stats(frames: list[dict]) -> list[dict]:
-    """Pro CAN-ID: Häufigkeit, DLC, mittlerer Abstand und Byte-Klassifikation."""
-    by_id: dict[int, list[dict]] = defaultdict(list)
-    for f in frames:
-        by_id[f["id"]].append(f)
-    out = []
-    for cid, fl in sorted(by_id.items()):
-        ts = [f["ts"] for f in fl]
-        dts = [b - a for a, b in zip(ts, ts[1:])]
-        dlc = Counter(f["dlc"] for f in fl).most_common(1)[0][0]
-        out.append({
-            "id": cid,
-            "id_hex": f"{cid:03X}",
-            "count": len(fl),
-            "dlc": dlc,
-            "mean_dt_ms": round(1000 * sum(dts) / len(dts), 1) if dts else None,
-            "bytes": classify_bytes([f["data"] for f in fl]),
-            "example": fl[-1]["data"].hex(" "),
-        })
-    return out
+class _ByteStat:
+    """Laufende Statistik einer Byte-Position."""
+    __slots__ = ("n", "last", "inc", "seen")
 
+    def __init__(self):
+        self.n, self.last, self.inc, self.seen = 0, 0, 0, set()
 
-def classify_bytes(datas: list[bytes]) -> list[dict]:
-    """Je Byte-Position: konstant / Zähler / variabel, plus Wertebereich und Anzahl Werte."""
-    maxlen = max((len(d) for d in datas), default=0)
-    res = []
-    for i in range(maxlen):
-        vals = [d[i] for d in datas if len(d) > i]
-        distinct = sorted(set(vals))
+    def add(self, v: int) -> None:
+        if self.n and (v - self.last) & 0xFF == 1:
+            self.inc += 1
+        self.n += 1
+        self.last = v
+        self.seen.add(v)
+
+    def result(self, pos: int) -> dict:
+        distinct = sorted(self.seen)
         if len(distinct) == 1:
             kind = "const"
         else:
-            steps = [(b - a) & 0xFF for a, b in zip(vals, vals[1:])]
-            inc = sum(1 for s in steps if s == 1)
-            kind = "counter" if steps and inc / len(steps) > 0.8 else "var"
-        res.append({"pos": i, "kind": kind, "distinct": len(distinct),
-                    "min": distinct[0], "max": distinct[-1],
-                    "values": distinct[:16]})
-    return res
+            kind = "counter" if self.inc / (self.n - 1) > 0.8 else "var"
+        return {"pos": pos, "kind": kind, "distinct": len(distinct),
+                "min": distinct[0], "max": distinct[-1], "values": distinct[:16]}
+
+
+def _add_bytes(stats: list[_ByteStat], data: bytes) -> None:
+    while len(stats) < len(data):
+        stats.append(_ByteStat())
+    for st, v in zip(stats, data):
+        st.add(v)
+
+
+def id_stats(frames: Iterable[dict]) -> list[dict]:
+    """Pro CAN-ID: Häufigkeit, DLC, mittlerer Abstand und Byte-Klassifikation."""
+    by_id: dict[int, dict] = {}
+    for f in frames:
+        s = by_id.get(f["id"])
+        if s is None:
+            s = by_id[f["id"]] = {"n": 0, "first": f["ts"], "dlc": Counter(), "bytes": []}
+        s["n"] += 1
+        s["last"] = f
+        s["dlc"][f["dlc"]] += 1
+        _add_bytes(s["bytes"], f["data"])
+    return [{
+        "id": cid,
+        "id_hex": f"{cid:03X}",
+        "count": s["n"],
+        "dlc": s["dlc"].most_common(1)[0][0],
+        "mean_dt_ms": round(1000 * (s["last"]["ts"] - s["first"]) / (s["n"] - 1), 1) if s["n"] > 1 else None,
+        "bytes": [b.result(i) for i, b in enumerate(s["bytes"])],
+        "example": s["last"]["data"].hex(" "),
+    } for cid, s in sorted(by_id.items())]
+
+
+def classify_bytes(datas: Iterable[bytes]) -> list[dict]:
+    """Je Byte-Position: konstant / Zähler / variabel, plus Wertebereich und Anzahl Werte."""
+    stats: list[_ByteStat] = []
+    for d in datas:
+        _add_bytes(stats, d)
+    return [b.result(i) for i, b in enumerate(stats)]
 
 
 # --- Marker-Fenster -----------------------------------------------------
 
-def window_analysis(frames: list[dict], markers: list[dict], before: float = 0.5,
+def window_analysis(window: Window, rates: dict[int, float], markers: list[dict], before: float = 0.5,
                     after: float = 0.5) -> list[dict]:
-    """Für jeden Marker: welche IDs tauchen im Fenster auf, die außerhalb selten sind."""
-    total_time = (frames[-1]["ts"] - frames[0]["ts"]) if len(frames) > 1 else 1.0
-    base_rate = Counter(f["id"] for f in frames)
+    """Für jeden Marker: welche IDs tauchen im Fenster auf, die außerhalb selten sind.
+
+    rates: mittlere Frames pro Sekunde je ID über die ganze Aufnahme.
+    """
     out = []
     for m in markers:
-        t0, t1 = m["ts"] - before, m["ts"] + after
-        win = [f for f in frames if t0 <= f["ts"] <= t1]
+        win = window(m["ts"] - before, m["ts"] + after)
         cnt = Counter(f["id"] for f in win)
         hits = []
         for cid, n in cnt.items():
-            expected = base_rate[cid] / total_time * (before + after)
+            expected = rates[cid] * (before + after)
             score = n / expected if expected > 0 else float("inf")
             if score >= 2.0 or expected < 0.5:
                 hits.append({
@@ -77,14 +101,11 @@ def window_analysis(frames: list[dict], markers: list[dict], before: float = 0.5
     return out
 
 
-def compare_markers(frames: list[dict], a: dict, b: dict, can_id: int,
+def compare_markers(window: Window, a: dict, b: dict, can_id: int,
                     before: float = 0.5, after: float = 0.5) -> dict:
     """Erster Frame einer ID im Fenster von Marker A vs. Marker B, byteweise verglichen."""
     def first(m):
-        for f in frames:
-            if f["id"] == can_id and m["ts"] - before <= f["ts"] <= m["ts"] + after:
-                return f
-        return None
+        return next(iter(window(m["ts"] - before, m["ts"] + after, can_id=can_id, limit=1)), None)
     fa, fb = first(a), first(b)
     if not fa or not fb:
         return {"ok": False, "reason": "Frame in einem der Fenster nicht gefunden"}
@@ -103,15 +124,16 @@ def byte_diff(x: bytes, y: bytes) -> list[dict]:
 
 # --- Sequenz-Diff (Konfig-Bursts) -------------------------------------
 
-def sequence_diff(fa: list[dict], fb: list[dict], can_id: int | None = None) -> list[dict]:
+def sequence_diff(fa: Iterable[dict], fb: Iterable[dict], can_id: int | None = None,
+                  limit: int | None = None) -> list[dict]:
     """Zwei Aufnahmen Frame für Frame vergleichen (nach Reihenfolge, nicht nach Zeit)."""
     if can_id is not None:
-        fa = [f for f in fa if f["id"] == can_id]
-        fb = [f for f in fb if f["id"] == can_id]
+        fa = (f for f in fa if f["id"] == can_id)
+        fb = (f for f in fb if f["id"] == can_id)
     out = []
-    for i in range(max(len(fa), len(fb))):
-        a = fa[i] if i < len(fa) else None
-        b = fb[i] if i < len(fb) else None
+    for i, (a, b) in enumerate(zip_longest(fa, fb)):
+        if limit is not None and len(out) >= limit:
+            break
         if a and b and a["id"] == b["id"] and a["data"] == b["data"]:
             continue
         out.append({
@@ -222,7 +244,7 @@ def decode(layout: list[dict], data: bytes) -> dict:
 
 # --- Marker-Abgleich ----------------------------------------------------
 
-def validate_markers(frames: list[dict], markers: list[dict], decoders: dict[int, dict],
+def validate_markers(window: Window, markers: list[dict], decoders: dict[int, dict],
                      before: float = 0.5, after: float = 0.5) -> list[dict]:
     """Für jeden Marker mit Kopf/Taste: dekodierte Frames im Fenster mit dem Marker vergleichen.
 
@@ -233,10 +255,9 @@ def validate_markers(frames: list[dict], markers: list[dict], decoders: dict[int
     for m in markers:
         if m.get("head") is None and m.get("key") is None:
             continue
-        t0, t1 = m["ts"] - before, m["ts"] + after
         checks = []
-        for f in frames:
-            if not (t0 <= f["ts"] <= t1) or f["id"] not in decoders:
+        for f in window(m["ts"] - before, m["ts"] + after):
+            if f["id"] not in decoders:
                 continue
             dec = decoders[f["id"]]
             vals = decode(dec["layout"], f["data"])

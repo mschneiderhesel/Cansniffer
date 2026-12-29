@@ -5,6 +5,8 @@ import json
 import sqlite3
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import closing
 from pathlib import Path
 
 SCHEMA = """
@@ -24,7 +26,8 @@ CREATE TABLE IF NOT EXISTS frames (
     data BLOB NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ix_frames_session_ts ON frames(session_id, ts);
-CREATE INDEX IF NOT EXISTS ix_frames_session_id ON frames(session_id, can_id);
+DROP INDEX IF EXISTS ix_frames_session_id;
+CREATE INDEX IF NOT EXISTS ix_frames_session_canid_ts ON frames(session_id, can_id, ts);
 CREATE TABLE IF NOT EXISTS markers (
     id INTEGER PRIMARY KEY,
     session_id INTEGER NOT NULL,
@@ -51,6 +54,8 @@ class Store:
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.executescript(SCHEMA)
         self._buffer: list[tuple] = []
+        self._buffer_lock = threading.Lock()  # nur kurz halten: der Capture-Thread wartet darauf
+        self._decoders: dict[int, dict] | None = None
         self._last_flush = time.time()
 
     # --- Sessions -------------------------------------------------------
@@ -75,24 +80,39 @@ class Store:
 
     # --- Frames ---------------------------------------------------------
     def add_frame(self, session_id: int, ts: float, can_id: int, ext: bool, data: bytes):
-        self._buffer.append((session_id, ts, can_id, int(ext), len(data), data))
-        if len(self._buffer) >= 200 or time.time() - self._last_flush > 0.5:
+        with self._buffer_lock:
+            self._buffer.append((session_id, ts, can_id, int(ext), len(data), data))
+            due = len(self._buffer) >= 200 or time.time() - self._last_flush > 0.5
+        if due:
             self.flush()
 
     def flush(self):
-        if not self._buffer:
-            return
         with self._lock:
-            self._conn.executemany(
-                "INSERT INTO frames(session_id, ts, can_id, ext, dlc, data) VALUES (?,?,?,?,?,?)",
-                self._buffer,
-            )
-            self._conn.commit()
-        self._buffer.clear()
-        self._last_flush = time.time()
+            # Puffer austauschen statt leeren: Frames, die während des Schreibens
+            # eintreffen, landen im neuen Puffer und gehen nicht verloren.
+            with self._buffer_lock:
+                batch, self._buffer = self._buffer, []
+                self._last_flush = time.time()
+            if not batch:
+                return
+            try:
+                self._conn.executemany(
+                    "INSERT INTO frames(session_id, ts, can_id, ext, dlc, data) VALUES (?,?,?,?,?,?)",
+                    batch,
+                )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                with self._buffer_lock:
+                    self._buffer[:0] = batch
+                raise
 
-    def frames(self, session_id: int, t0: float | None = None, t1: float | None = None,
-               can_id: int | None = None, limit: int = 100000) -> list[dict]:
+    def iter_frames(self, session_id: int, t0: float | None = None, t1: float | None = None,
+                    can_id: int | None = None, limit: int | None = None) -> Iterator[dict]:
+        """Frames zeitlich sortiert, einzeln gelesen – auch für sehr lange Aufnahmen.
+
+        Eigene Verbindung (WAL), damit eine lange Auswertung die Aufnahme nicht blockiert.
+        """
         self.flush()
         q = "SELECT ts, can_id, ext, dlc, data FROM frames WHERE session_id=?"
         args: list = [session_id]
@@ -102,10 +122,27 @@ class Store:
             q += " AND ts<=?"; args.append(t1)
         if can_id is not None:
             q += " AND can_id=?"; args.append(can_id)
-        q += " ORDER BY ts LIMIT ?"; args.append(limit)
-        with self._lock:
-            rows = self._conn.execute(q, args).fetchall()
-        return [{"ts": r[0], "id": r[1], "ext": bool(r[2]), "dlc": r[3], "data": bytes(r[4])} for r in rows]
+        q += " ORDER BY ts, id"
+        if limit is not None:
+            q += " LIMIT ?"; args.append(limit)
+        with closing(sqlite3.connect(self.path, check_same_thread=False)) as conn:
+            for r in conn.execute(q, args):
+                yield {"ts": r[0], "id": r[1], "ext": bool(r[2]), "dlc": r[3], "data": r[4]}
+
+    def frames(self, session_id: int, t0: float | None = None, t1: float | None = None,
+               can_id: int | None = None, limit: int | None = None) -> list[dict]:
+        return list(self.iter_frames(session_id, t0, t1, can_id, limit))
+
+    def id_rates(self, session_id: int) -> dict[int, float]:
+        """Mittlere Frames pro Sekunde je CAN-ID über die ganze Aufnahme."""
+        self.flush()
+        with closing(sqlite3.connect(self.path)) as conn:
+            t0, t1 = conn.execute("SELECT MIN(ts), MAX(ts) FROM frames WHERE session_id=?",
+                                  (session_id,)).fetchone()
+            rows = conn.execute("SELECT can_id, COUNT(*) FROM frames WHERE session_id=? GROUP BY can_id",
+                                (session_id,)).fetchall()
+        total = (t1 - t0 if rows else 0) or 1.0
+        return {cid: n / total for cid, n in rows}
 
     # --- Markers --------------------------------------------------------
     def add_marker(self, session_id: int, label: str, head: int | None = None,
@@ -135,9 +172,12 @@ class Store:
 
     # --- Decoders -------------------------------------------------------
     def decoders(self) -> dict[int, dict]:
+        """Alle Dekoder, im Speicher gehalten (die Live-Ansicht fragt mehrmals pro Sekunde)."""
         with self._lock:
-            rows = self._conn.execute("SELECT can_id, name, layout FROM decoders").fetchall()
-        return {r[0]: {"name": r[1], "layout": json.loads(r[2])} for r in rows}
+            if self._decoders is None:
+                rows = self._conn.execute("SELECT can_id, name, layout FROM decoders").fetchall()
+                self._decoders = {r[0]: {"name": r[1], "layout": json.loads(r[2])} for r in rows}
+            return self._decoders
 
     def set_decoder(self, can_id: int, name: str, layout: list[dict]):
         with self._lock:
@@ -146,8 +186,10 @@ class Store:
                 (can_id, name, json.dumps(layout)),
             )
             self._conn.commit()
+            self._decoders = None
 
     def delete_decoder(self, can_id: int):
         with self._lock:
             self._conn.execute("DELETE FROM decoders WHERE can_id=?", (can_id,))
             self._conn.commit()
+            self._decoders = None

@@ -1,4 +1,5 @@
 import time
+from collections import Counter
 
 from cansniffer.analysis import checksum_test, classify_bytes, decode, id_stats, sequence_diff, window_analysis
 from cansniffer.capture import Simulator
@@ -36,7 +37,10 @@ def test_checksum_xor_detected():
 def test_window_finds_keypress():
     frames, _ = sim_frames()
     press_ts = next(f["ts"] for f in frames if f["id"] == 0x202)
-    res = window_analysis(frames, [{"id": 1, "ts": press_ts, "label": "Taste 5", "head": 2, "key": 5}])
+    span = frames[-1]["ts"] - frames[0]["ts"]
+    rates = {i: n / span for i, n in Counter(f["id"] for f in frames).items()}
+    window = lambda t0, t1: [f for f in frames if t0 <= f["ts"] <= t1]
+    res = window_analysis(window, rates, [{"id": 1, "ts": press_ts, "label": "Taste 5", "head": 2, "key": 5}])
     ids = [c["id"] for c in res[0]["candidates"]]
     assert 0x202 in ids
 
