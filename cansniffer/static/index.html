@@ -129,8 +129,13 @@
       <span>Fenster ±</span><input type="number" id="awin" value="500" step="50"> ms
       <button class="b" onclick="runIds()">ID-Statistik</button>
       <button class="b" onclick="runWindows()">Marker-Fenster</button>
+      <button class="b" onclick="copyReport()">Bericht kopieren</button>
       <a id="csvlink" class="muted" href="#" style="margin-left:auto">CSV-Export</a>
     </div>
+  </div>
+  <div class="box" id="reportbox" style="display:none">
+    <div class="muted" id="reportmsg" style="margin-bottom:6px"></div>
+    <textarea id="report" readonly style="min-height:220px"></textarea>
   </div>
   <div class="box" id="idstats" style="display:none">
     <div class="muted">Byte-Klassifikation: <span class="k-const">const</span> · <span class="k-counter">Zähler</span> · <span class="k-var">variabel</span> — Klick auf ID = Prüfsummen-Test</div>
@@ -301,6 +306,12 @@ async function runWindows(){ const sid=$('#asess').value; const w=+$('#awin').va
   const ms = res.map(r=>r.marker); const opt = ms.map(m=>`<option value="${m.id}">${m.label} K${m.head??'-'}</option>`).join(''); $('#cmpa').innerHTML=opt; $('#cmpb').innerHTML=opt;
   $('#winlist').innerHTML = res.map(r=>`<details ${r.candidates.length?'open':''}><summary>${new Date(r.marker.ts*1000).toLocaleTimeString('de',{hour12:false})} · ${r.marker.label} · Kopf ${r.marker.head??'-'} · ${r.window_frames} Frames im Fenster · ${r.candidates.length} Kandidaten</summary>
     ${r.candidates.map(c=>`<div style="margin:6px 0 10px 12px"><b>${c.id_hex}</b> <span class="muted">${c.count}× (erwartet ${c.expected}, Faktor ${c.score})</span><table>${c.frames.map(f=>`<tr><td>${f.dt_ms>0?'+':''}${f.dt_ms} ms</td><td>${f.data}</td><td class="muted">${asciiOf(f.data)}</td></tr>`).join('')}</table></div>`).join('')}</details>`).join(''); }
+// Zwischenablage geht nur über localhost/https und nicht in jedem Browser – sonst bleibt der Text markiert.
+async function copyReport(){ const sid=$('#asess').value; const r = await fetch('/api/report.md'+(sid?'?session_id='+sid:''));
+  if(!r.ok){ alert('Bericht fehlgeschlagen: '+r.status); return; }
+  const t=$('#report'); t.value = await r.text(); $('#reportbox').style.display=''; t.focus(); t.select();
+  let ok=false; try{ await navigator.clipboard.writeText(t.value); ok=true; }catch(e){ ok=document.execCommand('copy'); }
+  $('#reportmsg').textContent = ok ? 'Kopiert – jetzt im Chat mit Claude einfügen.' : 'Text ist markiert: mit Cmd+C bzw. Strg+C kopieren und bei Claude einfügen.'; }
 let lastCompare = null;
 async function runCompare(){ const sid=$('#asess').value; const w=+$('#awin').value/1000; const r = await api(`/analysis/${sid}/compare?a=${$('#cmpa').value}&b=${$('#cmpb').value}&can_id=${ph($('#cmpid').value)}&before=${w}&after=${w}`);
   $('#cmpres').innerHTML = r.ok ? r.diff.map(d=>`<span class="${d.changed?'chg':''}">${d.a?.toString(16).padStart(2,'0')}→${d.b?.toString(16).padStart(2,'0')}</span>`).join(' ') : r.reason;

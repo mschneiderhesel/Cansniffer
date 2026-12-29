@@ -55,3 +55,15 @@ def test_decoder_cache_is_refreshed(tmp_path):
     assert s.decoders()[1]["name"] == "a"
     s.delete_decoder(1)
     assert s.decoders() == {}
+
+
+def test_rates_outside_markers(tmp_path):
+    s = Store(tmp_path / "t.db")
+    sid = s.new_session("x")
+    for i in range(101):
+        s.add_frame(sid, 1000 + i / 10, 0x100, False, b"\x01")
+    s.add_frame(sid, 1004.05, 0x205, False, b"\x05")
+    rates = s.id_rates(sid, [(1003, 1004.5), (1004, 1005)])  # überlappend
+    assert rates[0x205] == 0
+    assert abs(rates[0x100] - 10) < 0.3
+    assert s.id_rates(sid, [(0, 2000)])[0x205] > 0  # nichts zum Vergleichen übrig

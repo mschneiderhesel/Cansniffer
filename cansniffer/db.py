@@ -5,6 +5,7 @@ import json
 import sqlite3
 import threading
 import time
+from collections import Counter
 from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
@@ -133,16 +134,31 @@ class Store:
                can_id: int | None = None, limit: int | None = None) -> list[dict]:
         return list(self.iter_frames(session_id, t0, t1, can_id, limit))
 
-    def id_rates(self, session_id: int) -> dict[int, float]:
-        """Mittlere Frames pro Sekunde je CAN-ID über die ganze Aufnahme."""
+    def id_rates(self, session_id: int, exclude: list[tuple[float, float]] = ()) -> dict[int, float]:
+        """Mittlere Frames pro Sekunde je CAN-ID, auf Wunsch ohne die Zeitfenster in `exclude`.
+
+        Bleibt außerhalb der Fenster zu wenig Zeit zum Vergleichen, zählt die ganze Aufnahme."""
         self.flush()
         with closing(sqlite3.connect(self.path)) as conn:
             t0, t1 = conn.execute("SELECT MIN(ts), MAX(ts) FROM frames WHERE session_id=?",
                                   (session_id,)).fetchone()
             rows = conn.execute("SELECT can_id, COUNT(*) FROM frames WHERE session_id=? GROUP BY can_id",
                                 (session_id,)).fetchall()
-        total = (t1 - t0 if rows else 0) or 1.0
-        return {cid: n / total for cid, n in rows}
+            if not rows:
+                return {}
+            inside, covered, end = Counter(), 0.0, t0
+            for a, b in sorted(exclude):
+                a, b = max(a, end), min(b, t1)  # Überlappungen nur einmal zählen
+                if b <= a:
+                    continue
+                for cid, n in conn.execute("SELECT can_id, COUNT(*) FROM frames WHERE session_id=? AND ts>=? "
+                                           "AND ts<? GROUP BY can_id", (session_id, a, b)):
+                    inside[cid] += n
+                covered += b - a
+                end = b
+        if t1 - t0 - covered >= 1.0:
+            return {cid: (n - inside[cid]) / (t1 - t0 - covered) for cid, n in rows}
+        return {cid: n / ((t1 - t0) or 1.0) for cid, n in rows}
 
     # --- Markers --------------------------------------------------------
     def add_marker(self, session_id: int, label: str, head: int | None = None,

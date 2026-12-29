@@ -121,7 +121,7 @@ class Capture:
         self.frame_count += 1
         self.recent.append(f)
         st = self.stats.setdefault(f.id, {"count": 0, "dlc": len(f.data), "last": None,
-                                          "last_ts": 0.0, "min_dt": None})
+                                          "last_ts": 0.0, "min_dt": None, "first_ts": f.ts})
         if st["last_ts"]:
             dt = f.ts - st["last_ts"]
             st["min_dt"] = dt if st["min_dt"] is None else min(st["min_dt"], dt)

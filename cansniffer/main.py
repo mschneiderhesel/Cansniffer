@@ -5,6 +5,7 @@ import asyncio
 import json
 import os
 import queue
+import time
 from functools import partial
 from itertools import islice
 from pathlib import Path
@@ -14,7 +15,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import analysis, gsusb
+from . import analysis, gsusb, report
 from .capture import Capture, serial_ports
 from .db import Store
 
@@ -129,7 +130,7 @@ def sessions():
 @app.get("/api/live/ids")
 def live_ids():
     rows = []
-    for cid, st in sorted(capture.stats.items()):
+    for cid, st in sorted(list(capture.stats.items())):
         rows.append({"id": cid, "id_hex": f"{cid:03X}", "count": st["count"], "dlc": st["dlc"],
                      "last": st["last"],
                      "min_dt_ms": round(1000 * st["min_dt"], 1) if st["min_dt"] else None})
@@ -247,6 +248,19 @@ def export_csv(session_id: int):
         while block := "".join(islice(rows, 5000)):
             yield block
     return StreamingResponse(chunks(), media_type="text/csv; charset=utf-8")
+
+
+# --- Bericht (auch für Claude, siehe mcp_server.py) ------------------------
+
+@app.get("/api/report.md", response_class=PlainTextResponse)
+def report_md(session_id: int | None = None):
+    return report.markdown(store, capture, session_id)
+
+
+@app.get("/api/news")
+def news(since: float | None = None, wait: float = 0):
+    """Neue Marker und IDs seit `since` (Unix-Zeit, ohne Angabe ab jetzt)."""
+    return report.news(store, capture, time.time() if since is None else since, min(max(wait, 0), 25))
 
 
 # --- Dekoder --------------------------------------------------------------

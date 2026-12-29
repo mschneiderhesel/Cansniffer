@@ -73,6 +73,18 @@ sudo ip link set can0 up type can bitrate 250000 listen-only on
 9. *Marker-Abgleich*: stimmt der Dekoder mit allen Markern überein? Wenn nicht, Layout anpassen
 10. `protocol.json` committen – das ist die Protokoll-Dokumentation
 
+## Claude mitlesen lassen
+
+Claude Code kann den laufenden Sniffer über den mitgelieferten MCP-Server abfragen – nur lesend:
+
+1. Sniffer wie gewohnt mit `python run.py` starten
+2. In einem zweiten Terminal im Projektordner `claude` starten und den MCP-Server `cansniffer` erlauben
+3. Zum Beispiel: „Lies am Sniffer mit und bewerte jeden neuen Marker.“
+
+`.mcp.json` erwartet die Umgebung unter `.venv` (Mac/Linux). Läuft der Sniffer auf einem anderen Port,
+`CANSNIFFER_URL` setzen. Ohne Verbindung: Tab *Analyse* → *Bericht kopieren* und bei Claude einfügen.
+Den Server nicht ins Internet freigeben, er hat keine Anmeldung.
+
 ## Simulator
 
 `sim` erzeugt einen erfundenen Bus mit 10 Köpfen (Heartbeat, Tastendruck, Zapfstatus,
