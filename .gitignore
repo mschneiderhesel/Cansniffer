@@ -5,3 +5,4 @@ __pycache__/
 *.db-shm
 .venv/
 .DS_Store
+docs/LOKAL.md

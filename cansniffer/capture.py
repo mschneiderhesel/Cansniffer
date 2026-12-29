@@ -10,11 +10,13 @@ from dataclasses import dataclass
 
 from . import gsusb
 from .db import Store
+from .ngt import NgtState
 
 
 # Reihenfolge der Bitraten-Suche: die üblichen zuerst
 SCAN_BITRATES = (250000, 125000, 500000, 1000000, 100000, 50000, 20000, 10000)
 SCAN_SECONDS = 4.0
+RESTORE_MAX_AGE = 24 * 3600  # s: ältere Buchungslisten aus der Aufnahme nicht mehr anzeigen
 
 
 def serial_ports() -> list[dict]:
@@ -58,18 +60,27 @@ class Capture:
         self.frame_count = 0
         self.error: str | None = None
         self.scan: dict | None = None
+        self.ngt = NgtState()  # Zustand der Zapfköpfe
+        self.listen_only = True  # wird beim Öffnen gesetzt; steuert, ob send() erlaubt ist
+        self.sent: collections.deque[Frame] = collections.deque(maxlen=200)
 
     # --- Quelle --------------------------------------------------------
     def open(self, interface: str, channel: str, bitrate: int, listen_only: bool = True) -> None:
         self.close()
         self._stop.clear()
+        if interface == "sim":
+            self.ngt.reset()
+        else:
+            self._resume_heads()
         error = None
         self.scan = None
         if interface == "sim":
             self.sim = Simulator()
             self.source_desc = "Simulator"
+            self.listen_only = False  # im Simulator ist Senden gefahrlos
             self._thread = threading.Thread(target=self._run_sim, daemon=True)
         else:
+            self.listen_only = listen_only
             if interface in ("gs_usb", "slcan"):
                 self._bus = self._open_passive_capable(interface, channel, bitrate, listen_only)
                 if interface == "slcan" and not self._bus.firmware:
@@ -86,6 +97,13 @@ class Capture:
             self._thread = threading.Thread(target=self._run_bus, daemon=True)
         self.error = error
         self._thread.start()
+
+    def _resume_heads(self) -> None:
+        """Letzten bekannten Stand der Köpfe weiter anzeigen, nach einem Serverstart aus der Aufnahme."""
+        if self.ngt.open is None:
+            for ts, can_id, data in self.store.head_state_frames(time.time() - RESTORE_MAX_AGE):
+                self.ngt.feed(Frame(ts, can_id, False, data))
+        self.ngt.hold()
 
     @staticmethod
     def _open_passive_capable(interface: str, channel: str, bitrate: int, listen_only: bool):
@@ -105,7 +123,9 @@ class Capture:
             raise ValueError("Erst die Aufnahme stoppen")
         self.close()
         self._stop.clear()
+        self._resume_heads()
         self.error = None
+        self.listen_only = True  # die Suche hört nur ab
         self.source_desc = f"{interface}:{channel} – Bitrate wird gesucht"
         self.scan = {"running": True, "bitrate": None, "found": None, "results": [], "checks": [],
                      "message": "Stick wird geprüft"}
@@ -227,11 +247,43 @@ class Capture:
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=5)
         self._shutdown_bus()
+        if self.sim is not None:
+            self.ngt.reset()  # Simulierte Zustände nicht mit der Anlage vermischen
         self.sim = None
         self.source_desc = "none"
 
     def is_open(self) -> bool:
         return bool(self._thread and self._thread.is_alive())
+
+    def can_send(self) -> bool:
+        """Senden ist nur erlaubt, wenn eine Quelle offen und nicht listen-only ist."""
+        return self.is_open() and not self.listen_only
+
+    # --- Senden (standardmäßig gesperrt) -------------------------------
+    def send(self, can_id: int, data: bytes, ext: bool = False) -> Frame:
+        """Einen einzelnen Frame auf den Bus schicken. Bewusst eng gehalten:
+
+        Es wird nichts von selbst gesendet; nur auf ausdrücklichen Aufruf.
+        Bei listen-only und bei geschlossener Quelle wird abgelehnt, nie stillschweigend.
+        """
+        if not isinstance(data, (bytes, bytearray)) or len(data) > 8:
+            raise ValueError("Daten müssen 0–8 Bytes sein")
+        if not 0 <= can_id <= (0x1FFFFFFF if ext else 0x7FF):
+            raise ValueError("CAN-ID außerhalb des gültigen Bereichs")
+        f = Frame(time.time(), can_id, ext, bytes(data))
+        if self.sim is not None:  # im Simulator den Frame nur einspeisen, kein echter Bus
+            self.sent.append(f)
+            self._dispatch(f)
+            return f
+        if not self.is_open() or self._bus is None:
+            raise RuntimeError("Keine Quelle offen")
+        if self.listen_only:
+            raise RuntimeError("Quelle ist listen-only – zum Senden ohne Listen-only neu öffnen")
+        import can
+        self._bus.send(can.Message(arbitration_id=can_id, is_extended_id=ext, data=bytes(data)), timeout=1.0)
+        self.sent.append(f)
+        self._dispatch(f, own=True)  # im Log sichtbar machen
+        return f
 
     # --- Aufnahme ------------------------------------------------------
     def start_recording(self, name: str, note: str = "") -> int:
@@ -253,8 +305,10 @@ class Capture:
         if q in self.subscribers:
             self.subscribers.remove(q)
 
-    def _dispatch(self, f: Frame) -> None:
+    def _dispatch(self, f: Frame, own: bool = False) -> None:
         self.frame_count += 1
+        if not own:  # selbst Gesendetes sagt nichts über den Zustand der Anlage
+            self.ngt.feed(f)
         self.recent.append(f)
         st = self.stats.setdefault(f.id, {"count": 0, "dlc": len(f.data), "last": None,
                                           "last_ts": 0.0, "min_dt": None, "first_ts": f.ts})

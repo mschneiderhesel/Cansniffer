@@ -36,6 +36,14 @@
   .grid button { padding:10px 0; font-size:15px; }
   .muted { color:var(--mut); }
   .flash { animation: fl .6s; } @keyframes fl { from{background:#2a3d2a} to{background:none} }
+  .heads { display:grid; grid-template-columns:repeat(auto-fill,minmax(250px,1fr)); gap:10px; }
+  .head { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:10px; min-height:104px; }
+  .head.ready { border-color:var(--acc); } .head.pour { border-color:var(--ok); }
+  .head h3 { margin:0; font-size:15px; display:flex; justify-content:space-between; }
+  .head .prod { font-size:12px; margin-bottom:6px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .hitem { display:grid; grid-template-columns:44px 1fr auto; gap:6px; align-items:baseline; padding:3px 0; }
+  .hitem .cnt { font-size:20px; font-weight:700; }
+  .bar { grid-column:1/-1; height:5px; background:#0b0d12; border-radius:3px; overflow:hidden; } .bar i { display:block; height:100%; background:var(--ok); }
   details summary { cursor:pointer; color:var(--acc); }
   textarea { width:100%; min-height:140px; background:#0b0d12; color:var(--fg); border:1px solid var(--line); border-radius:6px; font-family:ui-monospace,monospace; font-size:13px; padding:8px; }
 </style>
@@ -51,6 +59,7 @@
 </header>
 <nav>
   <button data-tab="live" class="active">Live</button>
+  <button data-tab="koepfe">Köpfe</button>
   <button data-tab="marker">Marker</button>
   <button data-tab="analyse">Analyse</button>
   <button data-tab="diff">Konfig-Diff</button>
@@ -95,6 +104,15 @@
   <div class="box">
     <div class="muted" style="margin-bottom:6px">Live-Frames (neueste oben)</div>
     <div class="scroll" style="max-height:40vh"><table id="livetab"><thead><tr><th>t</th><th>ID</th><th>Daten</th><th>ASCII</th><th>Dekodiert</th></tr></thead><tbody></tbody></table></div>
+  </div>
+</section>
+
+<section id="koepfe">
+  <div id="headhint" class="muted" style="margin-bottom:10px"></div>
+  <div id="heads" class="heads"></div>
+  <div class="box" style="margin-top:12px">
+    <div class="muted" style="margin-bottom:6px">Letzte Tastendrücke</div>
+    <table id="presstab"><tbody></tbody></table>
   </div>
 </section>
 
@@ -286,6 +304,19 @@ function renderLive(){
 async function refreshIds(){ if(!state.open) return; const ids = await api('/live/ids');
   $('#idtab tbody').innerHTML = ids.map(r=>`<tr onclick="$('#filter').value='${r.id_hex}'" style="cursor:pointer"><td>${r.id_hex}</td><td>${r.count}</td><td>${r.dlc}</td><td>${r.min_dt_ms??''}</td><td>${r.last}</td></tr>`).join(''); }
 setInterval(refreshIds, 1000);
+
+// --- Köpfe
+const esc = s => String(s??'').replace(/[&<>"']/g, c=>'&#'+c.charCodeAt(0)+';');
+// Aus „0,25 Spezial“, „0,5 Spezial“, „Schaum Spezial“ wird „Spezial“
+const products = ns => [...new Set(ns.map(n=>n.replace(/^(ZU |Schaum |(1\/2 )?Schuss |\d+(,\d+)?(\/\d+|cl)? +)+/,'')))].join(', ');
+async function refreshHeads(){ if(!$('#koepfe').classList.contains('active')) return;
+  let r; try{ r = await api('/heads'); }catch(e){ $('#headhint').textContent='Keine Daten: '+e.message; return; }
+  $('#headhint').textContent = !state.open ? 'Keine Quelle offen.' : r.stale ? 'Letzter bekannter Stand von '+new Date(r.list_ts*1000).toLocaleString('de')+'. Die Verbindung war danach unterbrochen; die nächste Buchung oder Zapfung aktualisiert ihn.' : r.list_seen ? 'Zahl = offene Portionen. Ein Getränk kann an mehreren Köpfen gleichzeitig anliegen.' : 'Noch keine Liste empfangen. Die Anlage sendet sie erst bei der nächsten Buchung oder Zapfung.';
+  $('#heads').innerHTML = r.heads.map(h=>{ const pour=h.items.some(i=>i.status==='zapft'), ready=h.items.length>0;
+    return `<div class="head ${pour?'pour':ready?'ready':''}"><h3><span>Kopf ${h.head}</span><span class="muted">${h.device}</span></h3><div class="prod muted" title="${esc(h.products.join('\n'))}">${esc(products(h.products))||'nicht belegt'}</div>`+
+      h.items.map(i=>`<div class="hitem"><span class="cnt">${i.open??'?'}</span><span>${esc(i.name||'Taste '+i.key)}</span><span class="muted">${esc(i.status)}</span>${i.progress==null?'':`<div class="bar"><i style="width:${Math.min(100,i.progress/0x50*100)}%"></i></div>`}</div>`).join('')+'</div>'; }).join('');
+  $('#presstab tbody').innerHTML = r.presses.map(p=>`<tr><td>${new Date(p.ts*1000).toLocaleTimeString('de',{hour12:false})}</td><td>Kopf ${p.head}</td><td>${esc(p.name||'Taste '+p.key)}</td></tr>`).join('') || '<tr><td class="muted">noch keine</td></tr>'; }
+setInterval(refreshHeads, 500);
 
 // --- Marker
 const keys = $('#keys'); for(let k=1;k<=12;k++){ const b=document.createElement('button'); b.className='b sec'; b.textContent='T'+k; b.onclick=()=>marker('Taste '+k, k); keys.appendChild(b); }

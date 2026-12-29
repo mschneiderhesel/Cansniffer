@@ -21,10 +21,13 @@ from .db import Store
 
 DB_PATH = os.environ.get("CANSNIFFER_DB", "cansniffer.db")
 PROTOCOL_PATH = Path(os.environ.get("CANSNIFFER_PROTOCOL", "protocol.json"))
+LINES_PATH = Path(os.environ.get("CANSNIFFER_LINES", "linien.json"))
 STATIC = Path(__file__).parent / "static"
 
 store = Store(DB_PATH)
 capture = Capture(store)
+if LINES_PATH.exists():  # Tastennamen der Anlage, siehe ngt.py
+    capture.ngt.names = json.loads(LINES_PATH.read_text(encoding="utf-8"))
 
 
 def export_protocol() -> dict:
@@ -116,7 +119,37 @@ def status():
         "error": capture.error,
         "sim": capture.sim is not None,
         "scan": capture.scan,
+        "listen_only": capture.listen_only,
+        "can_send": capture.can_send(),
     }
+
+
+class SendReq(BaseModel):
+    id: str               # CAN-ID als Hex, z.B. "0FA"
+    data: str = ""        # Datenbytes als Hex, z.B. "4b413136413031"
+    ext: bool = False
+    confirm: bool = False  # Schutz: ohne confirm wird nicht gesendet
+
+
+@app.post("/api/send")
+def source_send(req: SendReq):
+    """Einen einzelnen Frame senden. Nur mit confirm=true und offener Nicht-Listen-only-Quelle."""
+    if not req.confirm:
+        raise HTTPException(400, "Senden nicht bestätigt – confirm=true nötig")
+    if not capture.is_open():
+        raise HTTPException(400, "Keine Quelle offen")
+    try:
+        can_id = int(req.id, 16)
+        data = bytes.fromhex(req.data.replace(" ", ""))
+    except ValueError as e:
+        raise HTTPException(400, f"Ungültige Eingabe: {e}")
+    try:
+        f = capture.send(can_id, data, req.ext)
+    except (ValueError, RuntimeError) as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        raise HTTPException(400, f"{type(e).__name__}: {e}")
+    return {"sent": f.to_json(), "status": status()}
 
 
 class RecReq(BaseModel):
@@ -146,6 +179,12 @@ def sessions():
 
 
 # --- Live-Statistik -------------------------------------------------------
+
+@app.get("/api/heads")
+def heads():
+    """Zustand der Zapfköpfe: offene Portionen, Status, Fortschritt."""
+    return capture.ngt.snapshot()
+
 
 @app.get("/api/live/ids")
 def live_ids():

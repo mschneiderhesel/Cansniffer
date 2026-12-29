@@ -11,6 +11,7 @@ derselben SQLite-Datei. Die Analyse korreliert beides automatisch.
 
 - **Live**: Quelle öffnen (CANable/slcan, socketcan, gs_usb, PEAK oder Simulator), Frames live
   sehen, ID-Übersicht mit Häufigkeit und minimalem Abstand, Filter, Aufnahme starten/stoppen
+- **Köpfe**: offene Portionen, Status und Zapf-Fortschritt je Zapfkopf mit Getränkenamen (NGT-Schankbus)
 - **Marker**: Tastenraster T1–T12 pro Kopf, Schlüssel rein/raus, Seite blättern, Boot, freie Marker
 - **Analyse**:
   - ID-Statistik mit Byte-Klassifikation (konstant / Zähler / variabel)
@@ -25,7 +26,13 @@ derselben SQLite-Datei. Die Analyse korreliert beides automatisch.
 - **protocol.json**: das komplette Mapping wird bei jedem Speichern als Datei neben die DB
   geschrieben und beim Start wieder eingelesen – gehört ins Git. `/api/protocol.md` liefert
   dieselbe Information als Markdown-Doku
+- **Senden** einzelner Frames über `POST /api/send`, nur mit `confirm: true` und ohne Listen-only
 - CSV-Export pro Aufnahme
+
+## Dokumentation zur Schankanlage
+
+- [docs/PROTOKOLL.md](docs/PROTOKOLL.md): CAN-Nachrichten entschlüsseln, alle Getränkecodes
+- [docs/STAND.md](docs/STAND.md): Wissensstand, offene Fragen, nächste Schritte
 
 ## Installation
 
@@ -104,9 +111,12 @@ python -m pytest tests
 ```
 cansniffer/
   capture.py    Capture-Thread (python-can) und Simulator
+  ngt.py        Zustand der Zapfköpfe aus den NGT-Nachrichten
   db.py         SQLite-Store: Sessions, Frames, Marker, Dekoder
   analysis.py   ID-Statistik, Marker-Fenster, Diff, Prüfsummen, Dekoder
   main.py       FastAPI-API und WebSocket
   static/       Web-UI (eine Datei, kein Build-Schritt)
 run.py          Startskript
+linien.json     Getränkenamen je Bus-Taste
+docs/           Protokoll und Wissensstand
 ```

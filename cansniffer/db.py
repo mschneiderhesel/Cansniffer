@@ -130,6 +130,17 @@ class Store:
             for r in conn.execute(q, args):
                 yield {"ts": r[0], "id": r[1], "ext": bool(r[2]), "dlc": r[3], "data": r[4]}
 
+    def head_state_frames(self, since: float, last: int = 200_000) -> list[tuple[float, int, bytes]]:
+        """Buchungslisten und Statusblöcke der jüngsten Frames, sitzungsübergreifend, in Empfangsreihenfolge."""
+        self.flush()
+        with closing(sqlite3.connect(self.path, check_same_thread=False)) as conn:
+            return conn.execute(
+                """SELECT ts, can_id, data FROM frames
+                   WHERE id > (SELECT COALESCE(MAX(id), 0) FROM frames) - ? AND ts >= ? AND ext = 0
+                     AND ((can_id = 0x0FA AND substr(CAST(data AS TEXT), 1, 2) = 'KA')
+                          OR can_id BETWEEN 0x181 AND 0x490)
+                   ORDER BY id""", (last, since)).fetchall()
+
     def frames(self, session_id: int, t0: float | None = None, t1: float | None = None,
                can_id: int | None = None, limit: int | None = None) -> list[dict]:
         return list(self.iter_frames(session_id, t0, t1, can_id, limit))
